@@ -1,18 +1,15 @@
-# Complete dependency list for this project — the ONLY requirements file.
+# Runtime dependencies, for a plain `pip install -r requirements.txt`. They mirror
+# [project.dependencies] in pyproject.toml; `pip install -e . --group dev` (or `uv sync`)
+# installs the package itself plus the dev tools (pytest, ruff, mypy).
 #
-# REQUIRES PYTHON >= 3.10. The code uses PEP 604 unions (`int | None`), which
-# raise TypeError at import time on 3.9. macOS ships 3.9 as `python3`, so build
-# the venv with an explicit interpreter:
+# REQUIRES PYTHON >= 3.14 (pyproject.toml requires-python).
 #
-#   python3.12 -m venv venv && source venv/bin/activate
-#   pip install -r requirements.txt
-#
-# Runtime (imported directly by rl/):
+# Runtime (imported by src/erl/):
 python-dotenv>=1.2.4
-gymnasium==1.1.1        # rl/train_env.py — Env API, spaces, env_checker
-tianshou==2.0.1         # rl/train.py     — PPO, OnPolicyTrainerParams, SubprocVectorEnv
+gymnasium==1.1.1        # erl.env       — Env API, spaces, env_checker
+tianshou==2.0.1         # erl.agent     — PPO, OnPolicyTrainerParams, SubprocVectorEnv
 numpy>=1.24             # everywhere
-matplotlib>=3.7         # rl/make_plots.py
+matplotlib>=3.7         # erl.plotting
 
 # Training-log backend. Pulled in transitively by tianshou, but pinned here
 # because the trainer writes to it — an implicit dependency is a trap.
@@ -22,3 +19,6 @@ tensorboard>=2.14
 #   macOS / CPU-only:  pip install torch
 #   CUDA 12.8 (Linux): pip install torch --index-url https://download.pytorch.org/whl/cu128
 torch>=2.0
+
+# Optional: `main.py speed-plan --xlsx`
+# openpyxl>=3.1

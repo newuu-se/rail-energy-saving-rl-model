@@ -17,7 +17,7 @@ Training uses PPO from [Tianshou](https://github.com/thu-ml/tianshou); Python dr
 ## How it works
 
 ```
-  rl/train.py               rl/train_env.py                 NeTrainSim (C++)
+  src/erl/agent/            src/erl/env/                    NeTrainSim (C++)
  ┌─────────────────┐      ┌────────────────────┐         ┌────────────────────┐
  │ PPO: one number │─────>│ Gymnasium env:     │─stdin──>│ one train,         │
  │ a in [0, 1],    │      │ JSON bridge, floor │  JSON   │ one second of      │
@@ -26,11 +26,11 @@ Training uses PPO from [Tianshou](https://github.com/thu-ml/tianshou); Python dr
 ```
 
 - **Action.** `a` in [0, 1] is the target as a fraction of the current limit.
-  - Below 0.1 the train coasts (`COAST_BELOW` in `rl/train_env.py`). So the choice is
+  - Below 0.1 the train coasts (`COAST_BELOW` in `src/erl/env/actions.py`). So the choice is
     coast, or any target from 10 to 100 % of the limit.
   - The policy is a Gaussian. Its raw output is clipped to [−1, 1] and mapped to
     a = (raw + 1) / 2.
-  - Test trips and `evaluate.py` use the policy's mean; `--stochastic` samples instead.
+  - Test trips and `main.py evaluate` use the policy's mean; `--stochastic` samples instead.
 - **Starting point.**
   - **Sampling std:** starts at 0.02 in `a` (`RL_SIGMA_INIT_A`). With Tianshou's default
     (0.5 in `a`), every sampled trip was late whatever the mean.
@@ -81,7 +81,7 @@ Training uses PPO from [Tianshou](https://github.com/thu-ml/tianshou); Python dr
     reward; at most 500.
   - **Checkpoints:** each epoch ends with one mean-action test trip, and the best is saved
     as `checkpoints/policy_best.pth` (`checkpoints/return/` for the return trip).
-- **Advantage** (`RL_ADVANTAGE=batch`, `BatchBaselinePPO` in `rl/train.py`):
+- **Advantage** (`RL_ADVANTAGE=batch`, `BatchBaselinePPO` in `src/erl/agent/advantage.py`):
   - **What it is:** each decision's return-to-go minus the mean return-to-go of the other
     7 trips at the same decision number. The critic is still trained, but it is not used
     for the advantage.
@@ -134,10 +134,11 @@ The last line checks the binary that `NETRAINSIM_BIN` must point to.
 
 ```bash
 cd uzrail-energy-saving-rl-model
-uv sync          # creates .venv from uv.lock
+uv sync          # creates .venv with the package and the dev tools (tests, linters)
 ```
 
-Without uv, use `python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
+Without uv: `python3.14 -m venv .venv && .venv/bin/pip install -e . --group dev`
+(pip 25.1 or newer), or `.venv/bin/pip install -r requirements.txt` for the runtime only.
 macOS's own `python3` is too old.
 
 ### 4. Settings: `.env`
@@ -149,7 +150,7 @@ cp .envexample .env
 - **Paths:** set the six at the top (`NETRAINSIM_BIN`, `NETRAINSIM_OUTPUT_DIR`,
   `NODE_FILE`, `LINK_FILE`, `TRAIN_FILE`, `TRAIN_RETURN_FILE`) to the files above.
 - **Comparison only:** `DRIVER_*` and `REAL_SPEED_LINK_FILE` are used by
-  `compare_driver.py` and nothing else.
+  `main.py compare-driver` and nothing else.
 - **Keep the `RL_*` lines.** Without them the code falls back to older defaults: the
   `target` rule, a pace penalty of 2 and the critic-based GAE advantage. Those are not the
   settings of the runs reported here.
@@ -158,7 +159,7 @@ cp .envexample .env
 
 ```bash
 source .venv/bin/activate
-python -c "from rl.train_env import NeTrainSimEnv; from gymnasium.utils.env_checker import check_env; check_env(NeTrainSimEnv()); print('OK')"
+python main.py check-env                      # --return-trip checks the return trip's env
 ```
 
 It must print `OK`. If it fails, the problem is the simulator build or a path in `.env`.
@@ -170,23 +171,29 @@ It must print `OK`. If it fails, the problem is the simulator build or a path in
 Run these with `.venv` active:
 
 ```bash
-python rl/run_baselines.py                    # constant targets 10-100 %, forward → results/forward/baselines.json
-python rl/run_baselines.py --return-trip      #                            return → results/return/baselines.json
-python rl/run_baselines.py 71 72 73           # any targets, in % of the limit
+python main.py baselines                      # constant targets 10-100 %, forward → results/forward/baselines.json
+python main.py baselines --return-trip        #                            return → results/return/baselines.json
+python main.py baselines 71 72 73             # any targets, in % of the limit
 mkdir -p logs
-python rl/train.py 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
-python rl/train_return.py 2>&1 | tee logs/train_return_$(date +%Y%m%d_%H%M%S).log
-python rl/evaluate.py                         # mean-action trip → results/forward/action_profile.csv + eval_summary.json
-python rl/evaluate.py --stochastic --seed 0   # one sampled trip → *_stochastic.csv / .json
-python rl/evaluate.py --return-trip           # the same for the return (and --return-trip --stochastic --seed 0)
-python rl/make_plots.py                       # charts → results/<trip>/plots/*.png + .pdf
-python rl/compare_driver.py                   # against NeTrainSim's own driver (--return-trip too)
-python rl/speed_plan.py                       # the forward trip as a plan per 50 m → results/forward/speed_plan_50m.csv
-python rl/speed_plan.py --return-trip         # → results/return/speed_plan_50m.csv
-python rl/speed_plan.py --xlsx                # both trips → results/speed_plan_50m.xlsx (needs: pip install openpyxl)
+python main.py train 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
+python main.py train --return-trip 2>&1 | tee logs/train_return_$(date +%Y%m%d_%H%M%S).log
+python main.py evaluate                       # mean-action trip → results/forward/action_profile.csv + eval_summary.json
+python main.py evaluate --stochastic --seed 0 # one sampled trip → *_stochastic.csv / .json
+python main.py evaluate --return-trip         # the same for the return (and --return-trip --stochastic --seed 0)
+python main.py plots                          # charts → results/<trip>/plots/*.png + .pdf
+python main.py compare-driver                 # against NeTrainSim's own driver (--return-trip too)
+python main.py speed-plan                     # the forward trip as a plan per 50 m → results/forward/speed_plan_50m.csv
+python main.py speed-plan --return-trip       # → results/return/speed_plan_50m.csv
+python main.py speed-plan --xlsx              # both trips → results/speed_plan_50m.xlsx (needs openpyxl: pip install -e ".[xlsx]")
+python main.py reward-theory --quick          # reward checks before training (see below)
 ```
 
-- **Keep the `| tee`:** `make_plots.py` reads the training curves from `logs/`.
+`python main.py --help` lists the commands and `python main.py <command> --help` explains
+each one. After `pip install -e .` the same commands are also available as `erl <command>`
+and `python -m erl <command>`.
+
+
+- **Keep the `| tee`:** `main.py plots` reads the training curves from `logs/`.
 - **Old checkpoints:** a training run refuses a `checkpoints/` folder that still holds
   `.pth` files, so move old ones away first.
 - **Run settings:** each run writes its settings to `run_config.json` next to its
@@ -198,7 +205,7 @@ python rl/speed_plan.py --xlsx                # both trips → results/speed_pla
 
 ### Speed plan for a driver
 
-`rl/speed_plan.py` turns the evaluated mean-action trip (`action_profile.csv`) into one row
+`main.py speed-plan` turns the evaluated mean-action trip (`action_profile.csv`) into one row
 per 50 m of track. The mean trip is the plan to follow; `--stochastic` uses the sampled
 trip instead. `--bin` changes the 50 m.
 
@@ -216,22 +223,24 @@ trip instead. `--bin` changes the 50 m.
 - **Grade and curvature:** come from the links file and are length-weighted over each
   50 m. Grade is in the direction of travel (+ uphill); curvature is 100 ÷ radius in m.
 
-## Scripts
+## Code layout
 
-| File | Purpose |
+`main.py` is the one entry point; the code is the package `src/erl/`, one module per job.
+Its sub-packages form layers, and a layer imports only from layers above it in this list:
+
+| Package | Purpose |
 |---|---|
-| `rl/train_env.py` | Gymnasium env: simulator bridge, continuous action, floor rule, observation, reward |
-| `rl/train.py` | PPO training for the forward trip: Gaussian policy, starting point, batch advantage |
-| `rl/train_return.py` | The same for the return trip |
-| `rl/evaluate.py` | Runs one trip with a checkpoint (mean action, or `--stochastic`) and writes the per-second profile and a summary |
-| `rl/run_baselines.py` | Constant-target trips: the energy/time frontier to beat |
-| `rl/make_plots.py` | Training curves and trip charts, one chart per image |
-| `rl/compare_driver.py` | Speed and energy against NeTrainSim's driver and, forward only, the recorded real speed |
-| `rl/speed_plan.py` | An evaluated trip as a speed plan per 50 m for a driver (CSV, or Excel with `--xlsx`) |
-| `rl/reward_theory.py` | Checks the reward before training (see below) |
-| `rl/reference_profiles.json` | The cheapest on-time speed profiles found by a local search over about 3,000 simulator trips; `reward_theory.py` scores them alongside constant targets |
+| `erl/config/` | Every setting, read once from the environment and `.env`: paths, reward weights, timetable, target semantics, PPO hyperparameters |
+| `erl/route/` | The route files: links, node coordinates, a trip's path and track profile |
+| `erl/simulator/` | The NeTrainSim process: JSON protocol, interactive subprocess, the simulator's own driver |
+| `erl/env/` | The Gymnasium env (`netrainsim_env.py`) and its parts: actions, simulator commands and the floor rule, reward, observation, pace schedule, training trace |
+| `erl/agent/` | PPO: the Gaussian policy, the batch-baseline advantage, early stopping, checkpoints and `run_config.json`, the training loop |
+| `erl/evaluation/` | One trip of a policy second by second, and the constant-target baselines |
+| `erl/analysis/` | Reading results and training logs, the comparison with NeTrainSim's driver, the speed plan (CSV and Excel) and the reward-theory study (`reward_theory/`, with `reference_profiles.json`: the cheapest on-time speed profiles found by a local search over about 3,000 simulator trips) |
+| `erl/plotting/` | The charts and the comparison table |
+| `erl/cli/` | The command-line application: `app.py` and one module per command in `commands/` |
 
-`rl/reward_theory.py` drives the following through the env, as mean-action trips and as
+`main.py reward-theory` drives the following through the env, as mean-action trips and as
 sampled trips (10 paired seeds):
 - constant targets on a 1 % grid;
 - the reference profiles;
@@ -240,6 +249,35 @@ sampled trips (10 paired seeds):
 It then checks that the reward's best trip is on time and within 1–2 kWh of the cheapest
 on-time trip. It writes `results/<trip>/reward_theory.json`; `--quick` gives a 40 s smoke
 test.
+
+## Development: tests and static checks
+
+The tests need neither the simulator nor the route data: they drive a small fake
+simulator (`tests/fakes/fake_netrainsim.py`, same JSON protocol, simple physics) on a
+synthetic 2 km route (`tests/fixtures/route/`), in a temporary folder, so they never touch
+this checkout's `results/`, `checkpoints/` or `logs/`.
+
+```bash
+pytest                    # unit + integration tests, about 2 minutes
+pytest -m "not slow"      # skip the end-to-end pipeline (train → evaluate → plots ...)
+pytest --cov=erl          # with coverage (CLI subprocesses included)
+ruff check .              # lint: pyflakes, bugbear, pylint subset, imports, naming ...
+ruff format .             # formatting
+mypy                      # static types of src/erl
+```
+
+- `tests/unit/`: actions, simulator commands and floor rule, reward, observation,
+  advantage, early stopping, settings, protocol, route files, training-log parsing,
+  result files, reward-theory scoring and settings, checkpoints, speed plan,
+  `scripts/check_policies.py`.
+- `tests/integration/`: the env against the fake simulator (Gymnasium's `check_env`,
+  arrival, lateness, timeout, floor vs target semantics, training trace), baselines and
+  policy trips, and every `main.py` command end to end.
+- CI (`.github/workflows/ci.yml`) runs ruff, mypy and pytest on every push and pull
+  request. `pre-commit install` runs ruff on each commit (`.pre-commit-config.yaml`).
+
+A passing test suite does not show that the policy works on the real route: only the
+real simulator and data can do that.
 
 `AGENTS.md` is a longer technical reference written for coding agents. Parts of it still
 describe older versions; where it disagrees with the code or this README, the code is
@@ -267,13 +305,13 @@ policies/
 ```
 
 **Loading contract:**
-- **`policy.pth`:** the `policy_best.pth` that `rl/train.py` or `rl/train_return.py`
+- **`policy.pth`:** the `policy_best.pth` that `main.py train` (or `train --return-trip`)
   writes. It is a `torch.save` state dict and loads with `weights_only=True`. The actor
   keys start with `policy.actor.` or `actor.` and include `sigma_param`. The actor is
   Tianshou 2.0.1's
   `ContinuousActorProbabilistic(preprocess_net=Net(state_shape=(19,), hidden_sizes=[256, 128, 64]), action_shape=(1,), unbounded=True)`.
-- **Observation:** the 19 normalized features of `NeTrainSimEnv._state_to_obs`
-  (`rl/train_env.py`), in that order.
+- **Observation:** the 19 normalized features of `build_observation`
+  (`src/erl/env/observation.py`), in that order.
 - **Action:** take the Gaussian mean, clip it to [-1, 1] and map it to a = (x + 1) / 2.
   a is the target speed as a fraction of the speed limit, and a < 0.1 means coast.
   Target semantics: `floor`.

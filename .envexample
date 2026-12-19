@@ -13,16 +13,20 @@ TRAIN_RETURN_FILE="/path/to/train_return.bat"
 # compare_driver.py and the results viewer draw it. Never used by the simulator or training.
 REAL_SPEED_LINK_FILE="/path/to/real-speed/linksFile.dat"
 
-# NeTrainSim's own driver (rl/compare_driver.py only) runs the FORWARD trip on these
+# NeTrainSim's own driver (`main.py compare-driver` only) runs the FORWARD trip on these
 # route files, the oct-2026 recording; its return trip uses the RL route above. The RL
 # training and evaluation never use them.
 DRIVER_NODE_FILE="/path/to/driver/nodesFile.dat"
 DRIVER_LINK_FILE="/path/to/driver/linksFile.dat"
 DRIVER_TRAIN_FILE="/path/to/driver/trainsFile.dat"
 
-# Not read by any script: simulator stderr logs go to <repo>/logs
-# (rl/train_env.py _LOGS_DIR).
+# Not read by any script: simulator stderr logs and training logs go to
+# <work dir>/logs (erl.config.paths LOGS_DIR).
 LOGS_DIR="/path/to/logs"
+
+# Optional: the folder that holds results/, checkpoints/ and logs/ (default: this
+# checkout). The tests point it at a temporary folder.
+# ERL_WORK_DIR="/path/to/work-dir"
 
 # RL reward configuration
 RL_W_ENERGY=3.0
@@ -43,18 +47,18 @@ RL_LATE_PENALTY=5000.0
 RL_W_LATE=5.0
 RL_ABLATE_TIME=0
 
-# What the target a means (rl/train_env.py TARGET_SEMANTICS):
+# What the target a means (erl.config.control TARGET_SEMANTICS):
 #   target — drive to a × limit and brake down to it when faster (the first run)
 #   floor  — drive up to a × limit, but coast instead of braking when faster
 # floor: the cheapest on-time constant uses 768.3 kWh forward (target: 804.6) and
 # 133.2 kWh on the return (target: 316.4), and sampling noise costs 1-15 kWh per
 # trip for constant targets below 1.00 and 8-17 kWh for the reference profiles
-# (sigma_a 0.02, 10 seeds, rl/reward_theory.py) instead of 50-70. Baselines and
+# (sigma_a 0.02, 10 seeds, `main.py reward-theory`) instead of 50-70. Baselines and
 # evaluations follow this setting, so compare
 # only results measured under the same one.
 RL_TARGET_SEMANTICS=floor
 
-# The advantage the policy learns from (rl/train.py ADVANTAGE):
+# The advantage the policy learns from (erl.config.training ADVANTAGE):
 #   gae   — Tianshou's PPO, GAE (lambda 0.95) from the critic (every run up to 2026-11-29)
 #   batch — each decision's return-to-go minus the mean of the update's other 7 trips at
 #           the same decision number; the critic still trains but is not in the advantage
@@ -69,7 +73,7 @@ RL_SCHEDULE_FORWARD_S=7980
 RL_SCHEDULE_RETURN_S=7860
 RL_ARRIVAL_MARGIN_S=300
 
-# Training length (rl/train.py, Tianshou's max_epochs + stop_fn): train up to
+# Training length (erl.config.training, Tianshou's max_epochs + stop_fn): train up to
 # RL_MAX_EPOCH epochs, stop early once the test reward (a mean-action trip) has not
 # risen above its best (by more than RL_MIN_DELTA) for RL_PATIENCE epochs, never
 # before RL_MIN_EPOCH. The entropy bonus fades to zero at RL_ENT_ANNEAL_END.
@@ -80,7 +84,7 @@ RL_MIN_EPOCH=140
 RL_PATIENCE=50
 RL_MIN_DELTA=0
 
-# Starting point of the Gaussian policy (rl/train.py SIGMA_INIT_A, MU_INIT_A), in
+# Starting point of the Gaussian policy (erl.config.training SIGMA_INIT_A, MU_INIT_A), in
 # a = fraction of the limit: sampling std 0.02 (the largest measured value at which
 # sampled trips at the cheapest on-time constant target stayed on time) and one
 # starting mean per trip. Then learned.
@@ -94,12 +98,12 @@ RL_SIGMA_INIT_A=0.02
 RL_MU_INIT_A_FORWARD=0.85
 RL_MU_INIT_A_RETURN=0.75
 
-# Optional training trace (rl/train_env.py TRACE_ROOT): when set, every training and
-# test episode of rl/train.py writes <RL_TRACE_DIR>/<trip>/<train|test>_*.csv, one
+# Optional training trace (erl.config.control TRACE_ROOT): when set, every training and
+# test episode of `main.py train` writes <RL_TRACE_DIR>/<trip>/<train|test>_*.csv, one
 # row per 15-s decision with each reward term. Unset: nothing is written.
 # RL_TRACE_DIR="/path/to/rl-trace"
 
-# Optional (rl/make_plots.py, rl/compare_driver.py): more folders, os.pathsep-
+# Optional (`main.py plots`, `main.py compare-driver`): more folders, os.pathsep-
 # separated, whose ERL-* copies join the comparison (read only). Default: the
 # folder that holds this repo.
 # ERL_COPIES_DIRS="/path/to/discrete-actions"

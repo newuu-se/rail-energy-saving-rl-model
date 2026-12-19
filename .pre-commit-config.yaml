@@ -1,0 +1,9 @@
+# Optional: `pip install pre-commit && pre-commit install` runs these on every commit.
+# CI runs the same checks (.github/workflows/ci.yml), plus mypy and the tests.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format

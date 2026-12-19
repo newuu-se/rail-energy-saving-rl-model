@@ -23,7 +23,7 @@ MANIFEST = Path(__file__).resolve().parent.parent / "policies" / "manifest.json"
 TRIPS = ("forward", "return")
 FILES = {f"policies/{t}/{n}" for t in TRIPS for n in ("policy.pth", "run_config.json")}
 DIRS = {"policies"} | {f"policies/{t}" for t in TRIPS}
-# rl/train.py saves the whole algorithm ("policy.actor."); a bare policy saves "actor.".
+# `main.py train` saves the whole algorithm ("policy.actor."); a bare policy saves "actor.".
 ACTOR_PREFIXES = ("policy.actor.", "actor.")
 
 
@@ -75,7 +75,7 @@ def check_run_config(trip: str, raw: bytes) -> None:
 def check_policy(trip: str, raw: bytes) -> None:
     state = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     for prefix in ACTOR_PREFIXES:
-        actor_state = {k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)}
+        actor_state = {k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)}
         if actor_state:
             break
     else:

@@ -23,7 +23,7 @@ for pair in "forward:$1" "return:$2"; do
       exit 1
     fi
   done
-  # Catches swapped arguments: rl/train.py records the trip in run_config.json.
+  # Catches swapped arguments: `main.py train` records the trip in run_config.json.
   if ! grep -Eq "\"trip\": *\"$trip\"" "$dir/run_config.json"; then
     echo "error: $dir/run_config.json is not a $trip run" >&2
     exit 1

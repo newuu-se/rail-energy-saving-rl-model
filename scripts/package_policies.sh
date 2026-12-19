@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs two training runs into erl-policies.tar.gz, the asset of a policy release
-# (layout and loading contract: README, "Published policies").
+# (layout and loading contract: docs/policies.md).
 # Usage: scripts/package_policies.sh <forward_run_dir> <return_run_dir>
 #   e.g. scripts/package_policies.sh checkpoints checkpoints/return
 # Writes erl-policies.tar.gz to the current directory and prints its sha256.

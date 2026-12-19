@@ -18,6 +18,7 @@ always False: the timeout is a rule of the task and the clock is in the observat
 so PPO must not bootstrap past it); `arrived` tells them apart.
 """
 
+import contextlib
 import os
 import time
 from typing import Any
@@ -46,7 +47,7 @@ _PACE_SCHEDULE: dict[str, np.ndarray] = {}
 
 
 class NeTrainSimEnv(gym.Env):
-    metadata = {"render_modes": []}
+    metadata: dict[str, Any] = {"render_modes": []}  # noqa: RUF012 — typed like gymnasium.Env
 
     observation_space = OBSERVATION_SPACE
     action_space = ACTION_SPACE
@@ -236,10 +237,8 @@ class NeTrainSimEnv(gym.Env):
             self._sim = None
 
     def __del__(self):
-        try:
+        with contextlib.suppress(Exception):  # interpreter shutdown: nothing to clean up
             self.close()
-        except Exception:
-            pass
 
     # ── one simulated second ────────────────────────────────────────────────
 
@@ -337,9 +336,7 @@ class NeTrainSimEnv(gym.Env):
             output_dir=external.SIMULATOR_OUTPUT_DIR,
         )
 
-    def _trace_decision(
-        self, a_policy: float, target: float, change_penalty: float, reward: float
-    ) -> None:
+    def _trace_decision(self, a_policy: float, target: float, change_penalty: float, reward: float) -> None:
         """Keep one training-trace row for the decision just made."""
         state = self.last_state
         position_m = float(state["position_m"])
@@ -373,9 +370,7 @@ class NeTrainSimEnv(gym.Env):
     def behind_frac(self, position_m: float) -> float:
         """How far the train is behind the pace schedule now, as a fraction of the
         route (0 when on or ahead of it)."""
-        return behind_fraction(
-            self._pace_schedule(), self._step_count, position_m, self.route.length_m
-        )
+        return behind_fraction(self._pace_schedule(), self._step_count, position_m, self.route.length_m)
 
     def _observe(self, state: dict, step_energy_kwh: float) -> np.ndarray:
         time_frac = self._step_count / self._deadline

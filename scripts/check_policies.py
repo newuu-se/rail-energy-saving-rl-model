@@ -1,5 +1,5 @@
 """Checks a policy release asset against policies/manifest.json and the loading
-contract in README.md ("Published policies"). CI runs it on every pull request and
+contract in docs/policies.md. CI runs it on every pull request and
 before each release; locally, after scripts/fetch_policies.sh or package_policies.sh:
 
     python scripts/check_policies.py erl-policies.tar.gz
@@ -80,7 +80,7 @@ def check_policy(trip: str, raw: bytes) -> None:
             break
     else:
         fail(f"policies/{trip}/policy.pth has no keys starting with {ACTOR_PREFIXES}")
-    # Built exactly as the README's contract says, as the server does; strict
+    # Built exactly as docs/policies.md's contract says, as the server does; strict
     # loading fails on any missing or extra weight, sigma_param included.
     actor = ContinuousActorProbabilistic(
         preprocess_net=Net(state_shape=(19,), hidden_sizes=[256, 128, 64]),

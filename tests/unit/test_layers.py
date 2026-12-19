@@ -1,5 +1,5 @@
 """The package's layers: a module imports only from its own layer and the ones before it
-(README, "Code layout"). Checked on the source, imports inside functions included."""
+(docs/development.md, "Code layout"). Checked on the source, imports inside functions included."""
 
 import ast
 from pathlib import Path

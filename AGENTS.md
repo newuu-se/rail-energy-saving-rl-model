@@ -125,7 +125,7 @@ Two external checkouts plus this repo:
    private) — nodes/links for the active route + the train consists. Referenced through
    `NODE_FILE`, `LINK_FILE`, `TRAIN_FILE` and `TRAIN_RETURN_FILE`.
 3. **This repo** — the RL layer only: `src/erl/` (Gymnasium env + Tianshou PPO training/eval,
-   run through `main.py`), `tests/`, `requirements.txt` or `pyproject.toml` using [`uv`](https://docs.astral.sh/uv/), `README.md`.
+   run through `main.py`), `tests/`, `requirements.txt` or `pyproject.toml` using [`uv`](https://docs.astral.sh/uv/), `README.md` (short) and `docs/` (details).
 
 ## Repository Layout
 

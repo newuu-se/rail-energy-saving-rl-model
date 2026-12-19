@@ -23,7 +23,8 @@
 .LSOverride
 
 # Icon must end with two \r
-Icon
+Icon
+
 
 # Thumbnails
 ._*
@@ -249,7 +250,7 @@ $RECYCLE.BIN/
 # End of https://www.toptal.com/developers/gitignore/api/windows,macos,linux,python
 
 ### Project ###
-# This repo is only the RL layer (rl/, scripts/, policies/manifest.json, and the
+# This repo is only the RL layer (src/erl/, tests/, scripts/, policies/manifest.json, and the
 # root files). Everything below is project-specific; the sections above come
 # from the toptal template, so regenerate them from the URL at the top.
 
@@ -260,8 +261,10 @@ $RECYCLE.BIN/
 /NeTrainSim/
 /NeTrainSim-adjusted/
 /train-routes/
-# Route and consist data always comes from the data checkout.
+# Route and consist data always comes from the data checkout. The tests' tiny
+# synthetic route is the one exception.
 *.dat
+!/tests/fixtures/route/*.dat
 
 # Removed on purpose; do not re-add: vendored third-party docs, and the paper
 # with its figures and the archive-era experiment log.
@@ -272,9 +275,9 @@ $RECYCLE.BIN/
 # Generated at runtime: regenerate, never commit.
 # training snapshots (large)
 checkpoints/
-# training / evaluation logs (make_plots.py reads these)
+# training / evaluation logs (`main.py plots` reads these)
 logs/
-# baselines, profiles and plots, all written by rl/*.py
+# baselines, profiles and plots, all written by `main.py <command>`
 /results/
 # NeTrainSim's own trainSummary / trajectory files (NETRAINSIM_OUTPUT_DIR)
 netrainsim-output/

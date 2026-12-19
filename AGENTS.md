@@ -2,7 +2,44 @@
 
 This file provides guidance to coding agents working in this repository.
 
-## This copy: continuous action space (read first)
+## Code layout and checks (read first)
+
+The code is the package `src/erl/`; `main.py` at the root is the one entry point
+(`python main.py <command>`, or `erl <command>` / `python -m erl` after
+`pip install -e .`). Commands: `check-env`, `train [--return-trip]`, `evaluate`,
+`baselines`, `plots`, `speed-plan`, `compare-driver`, `reward-theory`
+(`src/erl/cli/commands/`, one module each). Layers, each importing only from those
+before it: `config` → `route` → `simulator` → `env` → `agent` → `evaluation` →
+`analysis` → `plotting` → `cli`.
+
+| Was | Now |
+|---|---|
+| `rl/train_env.py` | `erl/env/netrainsim_env.py` (+ `actions`, `commands` = floor rule, `reward`, `observation`, `pace`, `trace`); simulator process in `erl/simulator/`; settings in `erl/config/` |
+| `rl/train.py`, `rl/train_return.py` | `erl/agent/` (`policy.build_algorithm`, `advantage.BatchBaselinePPO`, `checkpoints`, `early_stopping`, `training.run_training`); `main.py train [--return-trip]` |
+| `rl/evaluate.py` | `erl/evaluation/episode.py`; `main.py evaluate` |
+| `rl/run_baselines.py` | `erl/evaluation/baselines.py`; `main.py baselines` |
+| `rl/make_plots.py` | `erl/plotting/`; `main.py plots` |
+| `rl/compare_driver.py` | `erl/analysis/driver_comparison.py` + `erl/plotting/driver_figures.py`; `main.py compare-driver` |
+| `rl/speed_plan.py` | `erl/analysis/speed_plan/`; `main.py speed-plan` |
+| `rl/reward_theory.py`, `rl/reference_profiles.json` | `erl/analysis/reward_theory/`; `main.py reward-theory` |
+| `rl/utils.py` | `erl/route/links.py` |
+
+- Settings are read from the environment / `.env` once, when `erl.config.*` is first
+  imported. Route files are read lazily (`erl.route.links.load_route`), so `--help`,
+  the plots and the tests import without route data.
+- `ERL_WORK_DIR` (default: the checkout) holds `results/`, `checkpoints/`, `logs/`.
+- Before committing: `ruff check .`, `ruff format --check .`, `mypy`, `pytest` (CI runs
+  the same, `.github/workflows/ci.yml`). The tests use a fake simulator
+  (`tests/fakes/fake_netrainsim.py`) and a synthetic route (`tests/fixtures/route/`);
+  `pytest -m "not slow"` skips the end-to-end CLI pipeline. A new simulator state field
+  or command must be added to the fake too.
+- The restructure kept behaviour: on the fake simulator, old and new code gave
+  byte-identical baselines, profiles, summaries, speed plans, plots and trained weights
+  (seeded). Two bugs were fixed on the way: `reward_theory.py --checkpoint` crashed
+  (UnboundLocalError), and every import of `train_env.py` needed the route files.
+- Below, file names like `rl/train.py` are historical; use the table above.
+
+## This copy: continuous action space
 
 - Action: `Box(0, 1, shape=(1,))`, one number a = target speed as a fraction of the
   current limit; **a < 0.1 means coast** (`COAST_BELOW`, the discrete copies' lowest
@@ -11,7 +48,7 @@ This file provides guidance to coding agents working in this repository.
   (simulator.cpp, cap = max(target, v - decel·dt)), so 0 < a < 0.1 would brake toward
   a crawl. `step()` applies `effective_target` once at the top; `action_command`,
   `action_label` and `target_change` apply it too (idempotent). Helpers in
-  `rl/train_env.py`: `action_value`, `effective_target`, `action_command`,
+  `erl/env/actions.py`: `action_value`, `effective_target`, `action_command`,
   `action_label`, `action_for_percent` (0 or 10–100), `target_change`.
 - Policy: `ProbabilisticActorPolicy` + `ContinuousActorProbabilistic(unbounded=True)`
   + `ContinuousCritic` (V(s)), Gaussian `Independent(Normal)`, `action_scaling=True`,
@@ -23,7 +60,7 @@ This file provides guidance to coding agents working in this repository.
   state, speed > a × limit + 0.01 m/s (`FLOOR_BAND_MPS`), or when the last second
   braked (regen > 0, no energy consumed) under a target. The smoothness penalty and
   the observation use the agent's own a; the simulator's `coasting` flag (and the
-  `coasting` column of `rl/evaluate.py`) shows the command actually sent.
+  `coasting` column of `main.py evaluate`) shows the command actually sent.
 - Advantage (`RL_ADVANTAGE`, `ADVANTAGE`): `batch` (in `.env` since 2026-11-29) =
   `BatchBaselinePPO`, Tianshou's PPO with `_add_returns_and_advantages` replaced by
   `batch_baseline_advantage`: return-to-go (γ 0.9999, no bootstrap) minus the
@@ -36,13 +73,13 @@ This file provides guidance to coding agents working in this repository.
   signal-to-noise per update 0.06 vs 0.6-1.0).
 - Each training run writes `run_config.json` (trip, target semantics, advantage, weights, start)
   next to its checkpoints, and refuses to start in a folder that still holds `.pth`
-  files; `rl/evaluate.py` and `rl/reward_theory.py --checkpoint` warn when a
+  files; `main.py evaluate` and `main.py reward-theory --checkpoint` warn when a
   checkpoint (no `run_config.json` = "target") runs under other semantics;
-  `rl/make_plots.py` skips baselines measured under other semantics.
+  `main.py plots` skips baselines measured under other semantics.
 - Episode end: arrival or the `MAX_STEPS` timeout, both `terminated=True`
   (`truncated` is always False); `env.arrived` tells them apart. `RL_W_PACE=0` in
   `.env` (code default 2.0).
-- Start (`rl/train.py` `SIGMA_INIT_A`, `MU_INIT_A[trip]`; env `RL_SIGMA_INIT_A`,
+- Start (`erl/config/training.py` `SIGMA_INIT_A`, `MU_INIT_A[trip]`; env `RL_SIGMA_INIT_A`,
   `RL_MU_INIT_A_FORWARD` = 0.85, `RL_MU_INIT_A_RETURN` = 0.75; the old
   `RL_MU_INIT_A` raises): sigma_a = 0.02 (raw std 0.04, `sigma_param` = ln 0.04), the largest
   measured value on {0.01, 0.02, 0.025, 0.03, 0.04, 0.05} at which all 8 sampled
@@ -63,7 +100,7 @@ This file provides guidance to coding agents working in this repository.
 - Observation unchanged (19 floats); the last two are the previous effective a and a
   coast flag ([0, 1] for any a < 0.1).
 - Optional training trace: `RL_TRACE_DIR` set → every train/test episode of
-  `rl/train.py` writes `<RL_TRACE_DIR>/<trip>/<train|test>_<stamp>_pid<pid>_ep<n>_<outcome>_<kWh>kWh.csv`,
+  `main.py train` writes `<RL_TRACE_DIR>/<trip>/<train|test>_<stamp>_pid<pid>_ep<n>_<outcome>_<kWh>kWh.csv`,
   one row per 15 s decision (a_policy, effective target, the simulator's coasting
   flag, each reward term incl. r_smooth; rows sum to the episode reward). Off by
   default; evaluate/baselines/reward_theory never write one.
@@ -87,31 +124,34 @@ Two external checkouts plus this repo:
 2. **Route data** ([`newuu-se/train-routes`](https://github.com/newuu-se/train-routes),
    private) — nodes/links for the active route + the train consists. Referenced through
    `NODE_FILE`, `LINK_FILE`, `TRAIN_FILE` and `TRAIN_RETURN_FILE`.
-3. **This repo** — the RL layer only: `rl/` (Gymnasium env + Tianshou PPO training/eval
-   scripts), `requirements.txt` or `pyproject.toml` using [`uv`](https://docs.astral.sh/uv/), `README.md`.
+3. **This repo** — the RL layer only: `src/erl/` (Gymnasium env + Tianshou PPO training/eval,
+   run through `main.py`), `tests/`, `requirements.txt` or `pyproject.toml` using [`uv`](https://docs.astral.sh/uv/), `README.md`.
 
 ## Repository Layout
 
 This repo contains only the RL layer. Everything else is an external checkout resolved by
-`rl/train_env.py` (env var first, then sibling-of-repo default):
+`erl.config.external` (env vars from `.env`):
 
 ```
-rl/
-  train_env.py                   NeTrainSimEnv (gymnasium.Env, interactive subprocess)
-                               + the external-dependency resolution (NTS_* env vars)
-  train.py                       Tianshou PPO training script (build_policy = source of truth)
-  train_return.py                Same trainer, B→A trip → checkpoints/return/
-  evaluate.py                    Loads checkpoint, runs greedy/stochastic episode → CSV
-  run_baselines.py               Constant-notch frontier → results/baselines_<trip>.json
-  make_plots.py                  The 4 figures → results/plots/ (PNG + PDF)
-  speed_plan.py                  Evaluated trip → speed plan per 50 m → results/<trip>/speed_plan_50m.csv
-                                 (--xlsx: both trips → results/speed_plan_50m.xlsx; needs openpyxl, not in requirements)
-  reward_theory.py               Reward agreement tests T1-T7, mean-action + sampled (not in default flow)
-  reference_profiles.json        Cheapest on-time floor profiles found 2026-11-28 (reward_theory candidates)
-requirements.txt                 The dependency file (repo root). Python >= 3.10.
-pyproject.toml                    Optional PEP 621 metadata (repo root)
-uv.lock                           Optional lockfile for uv (repo root)
-venv/                            Python virtualenv (gymnasium 1.1.1, tianshou 0.5.1, torch 2.x)
+main.py                          The application: python main.py <command> (erl.cli.app)
+src/erl/
+  config/                        root, env_vars, paths, external, reward, schedule, control, training
+  route/                         links (Route, load_route), geometry, trips, track
+  simulator/                     protocol (NTS_JSON), process (SimulatorProcess), driver
+  env/                           netrainsim_env (NeTrainSimEnv), actions, commands, reward,
+                                 observation, pace, trace
+  agent/                         policy, advantage, checkpoints, early_stopping, training
+  evaluation/                    episode (run_episode, eval_policy), baselines
+  analysis/                      result_files, training_log, comparison, driver_comparison,
+                                 speed_plan/ (plan, xlsx_export), reward_theory/ (study, runner,
+                                 recorder, scoring, candidates, checks, report, reference_profiles.json)
+  plotting/                      style, training_figures, trip_figures, comparison_table,
+                                 driver_figures, report (plot_all)
+  cli/                           app (parser), commands/ (one module per command)
+tests/                           unit/, integration/, fakes/fake_netrainsim.py, fixtures/route/
+scripts/                         policy release: package, fetch, check
+pyproject.toml                   Dependencies, dev group, ruff / mypy / pytest / coverage config
+requirements.txt                 Runtime dependencies for plain pip. Python >= 3.14.
 ```
 
 ```
@@ -157,7 +197,7 @@ each figure whose inputs are missing and prints the command that creates them.
 
 Every number in `make_plots.py` is read from a file (`results/baselines_<trip>.json`,
 `results/notch_profile_stochastic.csv`, `logs/train_run_*.log`) — never pasted in as a
-constant. Re-measure with `rl/run_baselines.py` and the plots follow automatically.
+constant. Re-measure with `python main.py baselines` and the plots follow automatically.
 
 The four figures: `fig_training_progress_<trip>` (did training work — reward, energy,
 trip time, arrival rate), `fig_energy_time_tradeoff` (frontier + policy),
@@ -196,7 +236,7 @@ default `false` and produces no CSV.
 None — there is no generation step. The two `.dat` files in `real_data/`, plus the two
 trains files, live in the route-data checkout (`train-routes`) and are used as-is.
 
-`rl/train_env.py` resolves them at import: `train-routes` (a separate repo) must contain
+`erl.config.external` resolves them at import: `train-routes` (a separate repo) must contain
 them; `NETRAINSIM_BIN` (default `../NeTrainSim/build-linux/src/NeTrainSimConsole/NeTrainSim`, or build-mac on macOS)
 is checked lazily only when a simulator process is actually spawned, so plotting works without a built simulator.
 
@@ -205,36 +245,30 @@ is checked lazily only when a simulator process is actually spawned, so plotting
 plausible rail terrain, but the four links above |4 %| are worth eyeballing if the physics
 misbehaves: on the old route, uncleaned DEM spikes broke the force balance and tripled
 apparent power draw. Re-measure baselines after any data change:
-`python rl/run_baselines.py`.
+`python main.py baselines`.
 
 ### Python RL layer
 
-Clone the two companion checkouts first (see *Repository Layout*); `rl/train_env.py` finds
+Clone the two companion checkouts first (see *Repository Layout*); `erl.config.external` finds
 them through `NTS_SIMULATOR_DIR` / `NTS_DATA_DIR`, defaulting to siblings of this repo.
 
 ```bash
 python3.12 -m venv .venv              # REQUIRES Python >= 3.10 (PEP 604 unions);
 source .venv/bin/activate             # macOS `python3` is 3.9 and will fail at import
 pip install -r requirements.txt      # the only dependency file
-python rl/train.py 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
+python main.py train 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
 ```
 or
 ```bash
 uv venv -p 3.14
 source .venv/bin/activate
 uv sync
-python rl/train.py 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
+python main.py train 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
 ```
 
 Validate Gymnasium env compliance before training:
 ```bash
-python -c "
-import sys; sys.path.insert(0,'.')
-from rl.train_env import NeTrainSimEnv
-from gymnasium.utils.env_checker import check_env
-check_env(NeTrainSimEnv())
-print('OK')
-"
+python main.py check-env
 ```
 
 ## Data Files
@@ -347,7 +381,7 @@ NOTE: energy is charged from *virtual* tractive power `(m·a + R)·v` — with i
 
 (Phase 1 — replaying a pre-computed trajectory CSV — is obsolete and removed.)
 
-### Gymnasium Environment (`rl/train_env.py`)
+### Gymnasium Environment (`src/erl/env/`)
 
 **Observation space** (9 floats, `Box`, all normalized ~[-1,1]/[0,1]):
 ```
@@ -385,9 +419,9 @@ modulating with grade/speed zone.
   `position_m >= TOTAL_ROUTE_LENGTH_M` (75,064.00 m — real_data)
 - `truncated=True`: `_step_count >= MAX_STEPS` (18,000) without arriving
 
-### Tianshou PPO (`rl/train.py`) — tianshou 0.5.1 API
+### Tianshou PPO (`src/erl/agent/`) — tianshou 0.5.1 API (stale: now 2.0.1)
 
-`build_policy()` in `rl/train.py` is the single source of truth (imported by
+`build_policy()` (now `erl.agent.policy.build_algorithm`) is the single source of truth (imported by
 `evaluate.py` so train/eval can never drift):
 
 ```python
@@ -456,7 +490,7 @@ Rebuild after C++ changes: `cd "../NeTrainSim}"` and ` ./build-linux.sh` or `mak
   zones, net +346.6 m, grades −2.7…+4.5 % after DEM-spike cleaning.
 - Trip-time bounds (ACTIVE real_data): theoretical floor ≈ **7,100 s** (Σ length/limit; a
   kinematic pass with EMU accel/brake limits agrees at ~7,050 s).
-- Constant-notch frontier for real_data (MEASURED — `python rl/run_baselines.py`).
+- Constant-notch frontier for real_data (MEASURED — `python main.py baselines`).
   Forward `notch: kWh / s` → n1 572 / never (18,000 s, 82.8 %), n2 622 / 10,139,
   n3 707 / 8,653, n4 762 / 8,254, n5 791 / 8,100, n6 802 / 8,054, n7 825 / 8,032,
   n8 840 / 8,015. Return → n1 182 / 10,822, n2 356 / 8,843, n3 460 / 8,294,
@@ -492,26 +526,23 @@ cd "$SIM" && mkdir -p res
 ls res/trainTrajectory_*.csv
 
 # 2. Validate Gymnasium env
-python -c "
-import sys; sys.path.insert(0,'.')
-from rl.train_env import NeTrainSimEnv
-from gymnasium.utils.env_checker import check_env
-check_env(NeTrainSimEnv())
-print('OK')
-"
+python main.py check-env
 
 # 3. Measure constant-notch baselines → results/baselines_<trip>.json
-#    (make_plots.py reads this file directly; nothing is copy-pasted)
-python rl/run_baselines.py
-python rl/run_baselines.py --return-trip
+#    (main.py plots reads this file directly; nothing is copy-pasted)
+python main.py baselines
+python main.py baselines --return-trip
 
 # 4. Run training (use tmux for long runs). TEE THE LOG — make_plots reads it
 #    for the training-progress figure; without it that figure cannot be drawn.
 mkdir -p logs
-python rl/train.py 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
+python main.py train 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
 
 # 5. Evaluate and plot
-python rl/evaluate.py --stochastic   # → results/notch_profile_stochastic.csv
+python main.py evaluate --stochastic # → results/forward/action_profile_stochastic.csv
                                      #   (position, speed, notch, cumulative energy)
-python rl/make_plots.py              # → results/plots/*.png + *.pdf
+python main.py plots                # → results/<trip>/plots/*.png + *.pdf
+
+# 6. Tests and static checks (no simulator needed)
+pytest && ruff check . && ruff format --check . && mypy
 ```

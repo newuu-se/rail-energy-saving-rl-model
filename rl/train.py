@@ -15,6 +15,13 @@ lagging the deadline pace; 0 in .env since 2026-11-28) trades off against energy
 discount=0.9999 (near-undiscounted) so the ~6k-step energy sum
 is not distorted and arrival/timeout signals reach the early steps.
 
+Episodes (since 2026-12-21): one station-to-station segment each (SegmentEnv in
+train_env.py), 23 segments per direction, each with its own deadline from the
+timetable (rl/timetable.py). One policy per direction learns every segment; the
+observation is isolated to the segment (position, time, pace and next stop are the
+segment's own). The segment table goes into run_config.json, where the inference
+server reads it. Checkpoints: checkpoints-segments/ (RL_CHECKPOINT_DIR).
+
 Run:
     source .venv/bin/activate
     python rl/train.py 2>&1 | tee logs/train_run_$(date +%Y%m%d_%H%M%S).log
@@ -43,6 +50,7 @@ from torch.distributions import Independent, Normal
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from rl.train_env import (
     NeTrainSimEnv,
+    SegmentEnv,
     ARRIVAL_BONUS,
     ARRIVAL_MARGIN_S,
     DEADLINE_STEPS,
@@ -140,7 +148,13 @@ PATIENCE = int(_envf("RL_PATIENCE", 50))
 MIN_DELTA = _envf("RL_MIN_DELTA", 0.0)  # 0: any rise in the test reward counts
 
 EPISODES_PER_COLLECT = NUM_TRAIN_ENVS  # 8 parallel episodes before each update
-EPISODES_PER_TEST = 1  # a mean-action trip (deterministic_eval): one trip is exact
+# Station-to-station training (SegmentEnv, since 2026-12-21): every episode is one
+# segment. All 8 trips of an update drive the SAME segment (train_fn picks it before
+# each collect), so the batch baseline compares like with like; the segments come in
+# a shuffled order, every segment once per round. The test drives every segment once,
+# in order, with the mean action: its reward is the mean over the segments.
+# EPISODES_PER_TEST is set from the env's segment count in run_training.
+EPISODES_PER_TEST = 1
 REPEAT_PER_COLLECT = 4  # PPO reuses each collected batch 4×
 BATCH_SIZE = 2048
 STEP_PER_EPOCH = 3_000  # env-steps/epoch. With CONTROL_INTERVAL=15 an episode is ~470
@@ -182,15 +196,17 @@ ADVANTAGE = (os.environ.get("RL_ADVANTAGE") or "gae").strip().lower()
 if ADVANTAGE not in ("gae", "batch"):
     raise ValueError(f"RL_ADVANTAGE must be 'gae' or 'batch', got {ADVANTAGE!r}")
 
-CHECKPOINT_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "checkpoints"
+# Station-to-station runs get their own folder, so the whole-trip checkpoints in
+# checkpoints/ stay where the older tools expect them. RL_CHECKPOINT_DIR overrides it.
+CHECKPOINT_DIR = os.environ.get("RL_CHECKPOINT_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "checkpoints-segments"
 )
 
 _train_start = time.time()
 
 
 def make_env():
-    return NeTrainSimEnv()
+    return SegmentEnv()
 
 
 def _tagged_env(make_env_fn, tag: str):
@@ -270,13 +286,19 @@ class BatchBaselinePPO(PPO):
                 "it needs whole episodes (collection_step_num_episodes)"
             )
         end = np.asarray(batch.terminated, dtype=bool)
-        # Every episode must start at the route start, or its decision numbers would not
-        # line up with the others'. obs[1] is position / route length
-        # (train_env._state_to_obs); the first decision is 0 after the reset's one
-        # second from standstill. A trip carried over from an earlier collect fails here.
+        # Every episode must drive the same segment from its start, or its decision
+        # numbers would not line up with the others'. The first observation (after the
+        # reset's one second from standstill) is the same for every trip of one segment
+        # and differs between segments (next_stop, limits, grades), so all first
+        # observations must be equal. A trip carried over from an earlier collect, or
+        # one of another segment, fails here.
         starts = np.concatenate([[0], np.flatnonzero(end)[:-1] + 1])
-        if np.max(np.asarray(batch.obs)[starts, 1]) > 1e-3:
-            raise ValueError("batch baseline: an episode in the update does not start at the route start")
+        first = np.asarray(batch.obs)[starts]
+        if not np.allclose(first, first[0], atol=1e-6):
+            raise ValueError(
+                "batch baseline: the episodes of the update do not all start at the "
+                "start of the same segment"
+            )
         batch.adv = to_torch_as(batch_baseline_advantage(batch.rew, end, self.gamma), batch.v_s)
         return batch
 
@@ -374,8 +396,16 @@ def run_training(
     if seed is not None:
         set_global_seed(seed)
     # the trip decides the starting mean; an env object starts no simulator until reset()
-    trip = make_env_fn().trip
+    probe_env = make_env_fn()
+    trip = probe_env.trip
     mu_init_a = MU_INIT_A[trip]
+    # Station-to-station episodes: measure every segment's full-speed time once (a
+    # few seconds) for its deadline, and record the table in run_config.json, where
+    # the inference server reads the deadlines.
+    segmented = isinstance(probe_env, SegmentEnv)
+    segments = probe_env.describe_segments() if segmented else None
+    episodes_per_test = probe_env.num_segments if segmented else EPISODES_PER_TEST
+    probe_env.close()
 
     # What this run trains under, next to its checkpoints: rl/evaluate.py reads it
     # and warns when a checkpoint is evaluated under another target semantics. A
@@ -415,12 +445,16 @@ def run_training(
                     "late_per_s": W_LATE,
                     "timeout": TIMEOUT_PENALTY,
                 },
-                "deadline_s": DEADLINE_STEPS[trip],
+                "episode": "segment" if segmented else "trip",
+                # whole-trip runs only; segment runs give one deadline per segment
+                "deadline_s": None if segmented else DEADLINE_STEPS[trip],
+                "segments": segments,
                 "ablate_time": ABLATE_TIME_FEATURES,
                 "seed": seed,
             },
             f,
             indent=1,
+            ensure_ascii=False,  # station names stay readable
         )
         f.write("\n")
 
@@ -474,10 +508,19 @@ def run_training(
     )
     if ABLATE_TIME_FEATURES:
         print("  ABLATION     : RL_ABLATE_TIME=1, time_frac and behind_frac are zeroed")
-    print(
-        f"  Deadline     : forward {DEADLINE_STEPS['forward']:,} s, return "
-        f"{DEADLINE_STEPS['return']:,} s ({ARRIVAL_MARGIN_S // 60} min before the timetable)"
-    )
+    if segmented:
+        print(f"  Episodes     : one station-to-station segment each ({len(segments)} segments)")
+        for seg in segments:
+            print(
+                f"     {seg['index']:2d} {seg['from_station']} → {seg['to_station']}: "
+                f"{seg['length_m']:,.0f} m, deadline {seg['deadline_s']} s "
+                f"({seg['deadline_from']}; full speed {seg['full_speed_s']} s)"
+            )
+    else:
+        print(
+            f"  Deadline     : forward {DEADLINE_STEPS['forward']:,} s, return "
+            f"{DEADLINE_STEPS['return']:,} s ({ARRIVAL_MARGIN_S // 60} min before the timetable)"
+        )
     print("━" * 65 + "\n")
 
     # Tagged for the optional training trace (RL_TRACE_DIR); no effect without it.
@@ -494,7 +537,24 @@ def run_training(
     # Policy, critic and optimizer from the shared factory (see build_algorithm).
     algorithm = build_algorithm(DEVICE, mu_init_a)
 
+    # Segment order for the training collects: a fresh shuffle every round
+    segment_rng = np.random.default_rng(seed)
+    segment_queue: list[int] = []
+    last_banner_epoch = {"epoch": None}
+
     def train_fn(epoch: int, env_step: int) -> None:
+        # Tianshou 2.x calls this before EVERY training collect (several per epoch
+        # with segment episodes), so the banner prints once per epoch.
+        if segmented:
+            # The next segment, for all 8 training envs, then reset them onto it: the
+            # reset at the end of the previous collect was for the previous segment.
+            if not segment_queue:
+                segment_queue.extend(segment_rng.permutation(len(segments)).tolist())
+            train_envs.set_env_attr("segment", segment_queue.pop(0))
+            train_collector.reset_env()
+        if last_banner_epoch["epoch"] == epoch:
+            return
+        last_banner_epoch["epoch"] = epoch
         # Entropy annealing: linear ENT_COEF → 0 by ent_anneal_end. Tianshou 2.x
         # PPO reads algorithm.ent_coef at every update, so setting it here (epoch
         # start) applies to all of this epoch's gradient steps.
@@ -538,6 +598,12 @@ def run_training(
         # START — saving there labeled checkpoints one epoch ahead.)
         progress["epoch"] = epoch
         print(f"  [test]", flush=True)
+        if segmented:
+            # every segment once, in order, from segment 0 (Tianshou reset the test
+            # env just before this call, so reset it again onto segment 0)
+            test_envs.set_env_attr("segment", None)
+            test_envs.set_env_attr("cycle_next", 0)
+            test_collector.reset_env()
         if save_every and epoch % save_every == 0:
             os.makedirs(checkpoint_dir, exist_ok=True)
             path = os.path.join(checkpoint_dir, f"policy_epoch{epoch:03d}.pth")
@@ -568,7 +634,7 @@ def run_training(
             max_epochs=max_epoch,
             epoch_num_steps=STEP_PER_EPOCH,
             update_step_num_repetitions=REPEAT_PER_COLLECT,
-            test_step_num_episodes=EPISODES_PER_TEST,
+            test_step_num_episodes=episodes_per_test,
             batch_size=BATCH_SIZE,
             collection_step_num_episodes=EPISODES_PER_COLLECT,
             collection_step_num_env_steps=None,  # collect whole episodes instead

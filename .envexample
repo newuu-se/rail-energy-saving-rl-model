@@ -103,3 +103,16 @@ RL_MU_INIT_A_RETURN=0.75
 # separated, whose ERL-* copies join the comparison (read only). Default: the
 # folder that holds this repo.
 # ERL_COPIES_DIRS="/path/to/discrete-actions"
+
+# Station-to-station training (rl/train.py, rl/train_return.py since 2026-12-21): every
+# episode is one segment between two stations, with its own deadline from the timetable
+# in rl/timetable.py.
+#   RL_SEGMENT_DEADLINE    min (default: the tightest of the 4 departures), mean, max,
+#                          or 0..3 (one departure, earliest first)
+#   RL_SEGMENT_MARGIN_S    arrive this many seconds before the timetable (default 0)
+#   RL_SEGMENT_FLOOR_SLACK where the timetable is shorter than the full-speed trip, the
+#                          deadline is the full-speed time x (1 + this) (default 0.05)
+#   RL_CHECKPOINT_DIR      default checkpoints-segments (return: <dir>/return)
+RL_SEGMENT_DEADLINE=min
+RL_SEGMENT_MARGIN_S=0
+RL_SEGMENT_FLOOR_SLACK=0.05

@@ -4,7 +4,7 @@ netrainsim_v2/train_return.dat in the route-data checkout).
 
 Identical pipeline/hyperparameters to rl/train.py (shared run_training); only
 the trains file and the checkpoint directory differ:
-  checkpoints → checkpoints/return/
+  checkpoints → checkpoints-segments/return/ (RL_CHECKPOINT_DIR/return)
   evaluation  → python rl/evaluate.py --return-trip   (→ results/return/)
 
 The return trip is downhill and has its own deadline, DEADLINE_STEPS["return"]
@@ -20,16 +20,14 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from rl.train_env import NeTrainSimEnv, TRAINS_FILE_RETURN
-from rl.train import run_training
+from rl.train_env import SegmentEnv, TRAINS_FILE_RETURN
+from rl.train import CHECKPOINT_DIR, run_training
 
-CHECKPOINT_DIR_RETURN = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "checkpoints", "return"
-)
+CHECKPOINT_DIR_RETURN = os.path.join(CHECKPOINT_DIR, "return")
 
 
 def make_return_env():
-    return NeTrainSimEnv(trains_file=TRAINS_FILE_RETURN)
+    return SegmentEnv(trains_file=TRAINS_FILE_RETURN)
 
 
 def main():

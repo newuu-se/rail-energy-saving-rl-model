@@ -291,7 +291,7 @@ SCHEDULE_S = {
     "forward": int(_envf("RL_SCHEDULE_FORWARD_S", 7_980)),  # 2 h 13 min
     "return": int(_envf("RL_SCHEDULE_RETURN_S", 7_860)),  # 2 h 11 min
 }
-ARRIVAL_MARGIN_S = int(_envf("RL_ARRIVAL_MARGIN_S", 300))  # 5 min before the timetable
+ARRIVAL_MARGIN_S = int(_envf("RL_ARRIVAL_MARGIN_S", 540))  # 5 min before the timetable
 DEADLINE_STEPS = {trip: s - ARRIVAL_MARGIN_S for trip, s in SCHEDULE_S.items()}
 # Episode ceiling per trip: twice the deadline. A trip still running then ends as
 # a timeout, and time_frac (step / deadline) stays within its 0-2 range.
@@ -311,6 +311,8 @@ MAX_STEPS = {trip: 2 * d for trip, d in DEADLINE_STEPS.items()}
 # each process, at the first reset(), from the route files in use, so it always
 # matches them. Trip -> schedule position (m) after each second 0..deadline.
 _PACE_SCHEDULE: dict[str, np.ndarray] = {}
+# Seconds the full-speed trip of each pace key takes (filled with _PACE_SCHEDULE).
+_FULL_SPEED_S: dict[str, int] = {}
 
 
 def trip_of(trains_file: str) -> str:
@@ -422,6 +424,11 @@ class NeTrainSimEnv(gym.Env):
         self.trip = trip_of(trains_file)
         self._deadline = DEADLINE_STEPS[self.trip]  # s; late after this
         self._max_steps = MAX_STEPS[self.trip]
+        # What one episode drives: the whole route here. SegmentEnv points these at
+        # one station-to-station segment before every reset.
+        self._route_len = TOTAL_ROUTE_LENGTH_M  # m, the episode's route length
+        self._sim_trains_file = trains_file  # the -t file the simulator runs
+        self._pace_key = self.trip  # _PACE_SCHEDULE / _FULL_SPEED_S key
         self._proc: subprocess.Popen | None = None
         self._out_queue: queue.Queue | None = None  # lines from the reader thread
         self._stderr_log = None  # file handle for simulator stderr
@@ -656,7 +663,7 @@ class NeTrainSimEnv(gym.Env):
         # of the task and the clock is in the observation, so PPO must not add a
         # value estimate for states after it.
         self.arrived = (
-            bool(state["terminated"]) or position_m >= TOTAL_ROUTE_LENGTH_M
+            bool(state["terminated"]) or position_m >= self._route_len
         )
         timeout = self._step_count >= self._max_steps and not self.arrived
         terminated = self.arrived or timeout
@@ -705,8 +712,10 @@ class NeTrainSimEnv(gym.Env):
 
         if terminated or truncated:
             elapsed = time.time() - self._episode_start
-            pct = 100.0 * position_m / TOTAL_ROUTE_LENGTH_M
+            pct = 100.0 * position_m / self._route_len
             status = "✓ ARRIVED" if self.arrived else "✗ TIMEOUT"
+            if self._pace_key != self.trip:  # a segment episode: name it
+                status += f" {self._pace_key}"
             # energy= is the energy consumed (what the reward uses). Regenerated and
             # net energy are reported only, at the end: make_plots.py parses
             # "energy=... kWh  reward=...", so they must not go in between.
@@ -779,7 +788,7 @@ class NeTrainSimEnv(gym.Env):
             "-l",
             LINKS_FILE,
             "-t",
-            self._trains_file,
+            self._sim_trains_file,
             "-p",
             "1.0",
             "-I",
@@ -858,7 +867,8 @@ class NeTrainSimEnv(gym.Env):
         """Schedule position (m) after each second 0..deadline of this trip: the
         full-speed trip stretched to arrive exactly at the deadline (see
         _PACE_SCHEDULE). Measured on first use, then cached for the process."""
-        if self.trip not in _PACE_SCHEDULE:
+        key = self._pace_key
+        if key not in _PACE_SCHEDULE:
             # One full-speed trip, driven like an episode: the same coast bootstrap
             # as reset(), then 100 % of the speed limit every second, always as
             # {"target_frac": 1.0} ("target" semantics, whatever TARGET_SEMANTICS
@@ -871,28 +881,39 @@ class NeTrainSimEnv(gym.Env):
                 state = self._send_command_and_read_state({"coast": True})
                 positions = [0.0, float(state["position_m"])]
                 while not (
-                    bool(state["terminated"]) or positions[-1] >= TOTAL_ROUTE_LENGTH_M
+                    bool(state["terminated"]) or positions[-1] >= self._route_len
                 ):
-                    if len(positions) > self._max_steps:
+                    if len(positions) > self._pace_cap_s():
                         raise RuntimeError(
-                            f"Pace schedule: the full-speed {self.trip} trip did not "
-                            f"arrive within {self._max_steps:,} s."
+                            f"Pace schedule: the full-speed {key} trip did not "
+                            f"arrive within {self._pace_cap_s():,} s."
                         )
                     state = self._send_command_and_read_state({"target_frac": 1.0})
                     positions.append(float(state["position_m"]))
             finally:
                 self.close()
             full_s = len(positions) - 1  # seconds the full-speed trip takes
+            _FULL_SPEED_S[key] = full_s
+            # SegmentEnv sets its deadline and route length here
+            self._on_full_speed_measured(full_s, positions[-1])
             stretched = np.arange(self._deadline + 1) * full_s / self._deadline
-            _PACE_SCHEDULE[self.trip] = np.interp(
+            _PACE_SCHEDULE[key] = np.interp(
                 stretched, np.arange(full_s + 1), positions
             )
             print(
-                f"pace schedule ({self.trip}): the {full_s:,} s full-speed trip "
+                f"pace schedule ({key}): the {full_s:,} s full-speed trip "
                 f"stretched to the {self._deadline:,} s deadline",
                 flush=True,
             )
-        return _PACE_SCHEDULE[self.trip]
+        return _PACE_SCHEDULE[key]
+
+    def _pace_cap_s(self) -> int:
+        """The longest the full-speed trip of _pace_schedule may take."""
+        return self._max_steps
+
+    def _on_full_speed_measured(self, full_s: int, length_m: float) -> None:
+        """Hook: called once per pace key and process, right after the full-speed trip,
+        with its time (s) and the distance it drove (m)."""
 
     def _behind_frac(self, position_m: float) -> float:
         """How far the train is behind the pace schedule now, as a fraction of the
@@ -902,8 +923,8 @@ class NeTrainSimEnv(gym.Env):
         if self._step_count < len(schedule):
             target_m = float(schedule[self._step_count])
         else:
-            target_m = TOTAL_ROUTE_LENGTH_M
-        return max(0.0, target_m - position_m) / TOTAL_ROUTE_LENGTH_M
+            target_m = self._route_len
+        return max(0.0, target_m - position_m) / self._route_len
 
     def _state_to_obs(self, state: dict, step_energy_kwh: float) -> np.ndarray:
         position = float(state["position_m"])
@@ -939,7 +960,7 @@ class NeTrainSimEnv(gym.Env):
             [
                 [
                     float(state["speed_mps"]) / _SPEED_MAX,
-                    position / TOTAL_ROUTE_LENGTH_M,
+                    position / self._route_len,
                     float(state["grade_perc"]) / _GRADE_MAX,
                     float(state["curvature_perc"]),
                     step_energy_kwh / _ENERGY_MAX,
@@ -958,3 +979,162 @@ class NeTrainSimEnv(gym.Env):
             ]
         ).astype(np.float32)
         return np.clip(obs, self.observation_space.low, self.observation_space.high)
+
+
+# ── Station-to-station episodes ─────────────────────────────────────────────
+# Since 2026-12-21 the policy is trained on one station-to-station segment per
+# episode instead of the whole trip. Every segment is a separate simulator run: a
+# trains file whose path is just the two stations, so the simulator starts the train
+# at standstill at one station and the episode ends when it stops at the next. The
+# observation is isolated to the segment: position, time_frac, behind_frac and
+# next_stop are measured from the segment's own start, length, deadline and pace
+# schedule (the 19 features and their scales are otherwise unchanged).
+# Each segment's deadline comes from the timetable (rl/timetable.py,
+# RL_SEGMENT_DEADLINE), raised to the full-speed time + RL_SEGMENT_FLOOR_SLACK where
+# the timetable is shorter than the simulator can drive.
+from rl import timetable  # noqa: E402  (after the env settings above)
+
+# A segment's full-speed trip must arrive within this (the longest segment takes ~460 s)
+_SEGMENT_PACE_CAP_S = 3_600
+# Segment lengths (m) by pace key, measured with the full-speed trips
+_SEGMENT_LEN: dict[str, float] = {}
+
+
+def _read_rows(path: str) -> list[list[str]]:
+    with open(path) as f:
+        return [line.split() for line in f.readlines()[2:] if line.strip()]
+
+
+def station_nodes(nodes_file: str = NODES_FILE) -> list[int]:
+    """The stations of the nodes file (isTerminal = 1), in order along the line. The
+    nodes are numbered along the line, so id order is route order."""
+    ids = sorted({int(r[0]) for r in _read_rows(nodes_file) if int(float(r[3])) == 1})
+    if len(ids) != len(timetable.STATIONS):
+        raise ValueError(
+            f"{nodes_file} marks {len(ids)} stations; the timetable (rl/timetable.py) "
+            f"has {len(timetable.STATIONS)}"
+        )
+    return ids
+
+
+def segment_trains_text(trains_file: str, start_node: int, end_node: int) -> str:
+    """The trains file with its first train's path replaced by start -> end."""
+    with open(trains_file) as f:
+        lines = [line.rstrip("\n") for line in f]
+    fields = lines[2].split("\t")
+    fields[1] = f"{start_node},{end_node}"
+    return "\n".join([lines[0], "1", "\t".join(fields)]) + "\n"
+
+
+class SegmentEnv(NeTrainSimEnv):
+    """NeTrainSimEnv on one station-to-station segment per episode.
+
+    Which segment the next reset() drives:
+      - reset(options={"segment": i}), else
+      - the attribute `segment` when it is not None (rl/train.py sets it on every
+        training env before each collect, so the 8 trips of an update share it), else
+      - `cycle_next`, which then advances by one (the test env runs every segment in
+        order this way).
+    """
+
+    def __init__(self, trains_file: str = TRAINS_FILE):
+        super().__init__(trains_file)
+        stations = station_nodes()
+        if self.trip == "return":
+            stations = stations[::-1]
+        with open(trains_file) as f:
+            path = [int(n) for n in f.readlines()[2].split("\t")[1].split(",")]
+        if (path[0], path[-1]) != (stations[0], stations[-1]):
+            raise ValueError(
+                f"{trains_file}: the {self.trip} path {path[0]} -> {path[-1]} does not "
+                f"run from the first to the last station ({stations[0]} -> {stations[-1]})"
+            )
+        names = timetable.station_names(self.trip)
+        sched = timetable.scheduled_segment_s(self.trip)
+        self.segments = [
+            {
+                "index": i,
+                "from_node": stations[i],
+                "to_node": stations[i + 1],
+                "from_station": names[i],
+                "to_station": names[i + 1],
+                "scheduled_s": sched[i],
+            }
+            for i in range(len(stations) - 1)
+        ]
+        self.segment: int | None = None
+        self.cycle_next: int = 0
+        self.current_segment: int = 0
+        self._segment_dir = os.path.join(
+            _LOGS_DIR, "segment_trains", f"{self.trip}_pid{os.getpid()}"
+        )
+
+    @property
+    def num_segments(self) -> int:
+        return len(self.segments)
+
+    def _select_segment(self, index: int) -> None:
+        """Point the env (simulator command, length, deadline, pace) at a segment."""
+        seg = self.segments[index]
+        self.current_segment = index
+        self._pace_key = (
+            f"{self.trip} {index:02d} {seg['from_station']}→{seg['to_station']}"
+        )
+        # one trains file per segment, per process (the vector-env workers are
+        # separate processes)
+        path = os.path.join(
+            self._segment_dir, f"trains_{seg['from_node']}_{seg['to_node']}.dat"
+        )
+        if not os.path.isfile(path):
+            os.makedirs(self._segment_dir, exist_ok=True)
+            with open(path, "w") as f:
+                f.write(
+                    segment_trains_text(self._trains_file, seg["from_node"], seg["to_node"])
+                )
+        self._sim_trains_file = path
+        if self._pace_key in _FULL_SPEED_S:
+            self._set_segment_limits(
+                _FULL_SPEED_S[self._pace_key], _SEGMENT_LEN[self._pace_key]
+            )
+        else:
+            # measured by the full-speed trip in _pace_schedule, which then calls
+            # _on_full_speed_measured
+            self._route_len = float("inf")
+
+    def _set_segment_limits(self, full_s: int, length_m: float) -> None:
+        seg = self.segments[self.current_segment]
+        self._deadline, floored = timetable.segment_deadline_s(seg["scheduled_s"], full_s)
+        self._max_steps = 2 * self._deadline
+        self._route_len = length_m
+        seg.update(
+            full_speed_s=full_s,
+            length_m=length_m,
+            deadline_s=self._deadline,
+            deadline_from="full-speed floor" if floored else "timetable",
+        )
+
+    def _on_full_speed_measured(self, full_s: int, length_m: float) -> None:
+        _SEGMENT_LEN[self._pace_key] = length_m
+        self._set_segment_limits(full_s, length_m)
+
+    def _pace_cap_s(self) -> int:
+        return _SEGMENT_PACE_CAP_S
+
+    def reset(self, seed: int | None = None, options: dict[str, Any] | None = None):
+        if options and options.get("segment") is not None:
+            index = int(options["segment"])
+        elif self.segment is not None:
+            index = int(self.segment)
+        else:
+            index = self.cycle_next % self.num_segments
+            self.cycle_next += 1
+        self._select_segment(index)
+        return super().reset(seed=seed, options=options)
+
+    def describe_segments(self) -> list[dict]:
+        """Every segment with its length, full-speed time and deadline. Measures the
+        full-speed trips it has not measured yet (one simulator run each)."""
+        for i in range(self.num_segments):
+            self._select_segment(i)
+            self._pace_schedule()
+        return [dict(seg) for seg in self.segments]
